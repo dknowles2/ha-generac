@@ -81,6 +81,7 @@
           "fuel_burn_rate": "Estimert drivstofforbruk (gal/t)",
           "image": "Bilde aktivert",
           "low_battery_threshold": "Terskel for varsel om lav batterispenning (V)",
+          "push_notifications": "Aktiver push-varsler i sanntid (FCM)",
           "scan_interval": "Avstemningsintervall i sekunder",
           "sensor": "Sensor aktivert",
           "service_interval_hours": "Serviceintervall for vedlikehold (timer, 0 for å deaktivere)",
@@ -88,7 +89,8 @@
         },
         "data_description": {
           "scan_interval": "Avstemningsintervall i hvilemodus når alle enheter er klare (minimum 10 sekunder).",
-          "active_scan_interval": "Raskt avstemningsintervall som brukes mens en generator kjører, testkjører, har advarsel, kobler til eller er i boost-modus (minimum 10 sekunder)."
+          "active_scan_interval": "Raskt avstemningsintervall som brukes mens en generator kjører, testkjører, har advarsel, kobler til eller er i boost-modus (minimum 10 sekunder).",
+          "push_notifications": "Motta Firebase Cloud Messaging push-varsler fra Mobile Link for å utløse umiddelbare statusoppdateringer i stedet for å vente på neste avstemning."
         }
       }
     }

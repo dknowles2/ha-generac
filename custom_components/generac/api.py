@@ -4,9 +4,10 @@ The API itself is plain HTTPS + Bearer auth — no DPoP at this layer.
 The Bearer token comes from `GeneracAuth`, which mints fresh access
 tokens by exercising a DPoP-bound refresh_token against Auth0.
 
-API versioning: `/api/v1`, `/api/v2`, and `/api/v5` were all observed
-returning identical payloads for the endpoints we use. The iOS app uses
-`/api/v5`; we follow suit for futureproofing.
+API versioning: `/api/v1`, `/api/v2`, `/api/v5`, and `/api/v6` return
+identical payloads for `/Apparatus/list` and `/Apparatus/details`. The
+Mobile Link Android 3.19.0 app uses `/api/v6` (including push notification
+registration); we follow suit.
 """
 import asyncio
 import json
@@ -21,6 +22,8 @@ from .auth import REQUEST_TIMEOUT
 from .auth import USER_AGENT_API
 from .const import ALLOWED_DEVICES
 from .const import API_BASE
+from .const import PUSH_APPLICATION_NAME
+from .const import PUSH_PLATFORM_FCM
 from .models import Apparatus
 from .models import ApparatusDetail
 from .models import Item
@@ -108,7 +111,66 @@ class GeneracApiClient:
             data[str(apparatus.apparatusId)] = Item(apparatus, detail)
         return data
 
+    async def get_account_user_id(self) -> str:
+        """Fetch the authenticated Mobile Link account's userId UUID."""
+        data = await self.get_endpoint("/Account")
+        if not isinstance(data, dict):
+            raise IOError(f"Expected dict from /Account, got {type(data).__name__}")
+        user_id = data.get("userId")
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise IOError("Missing userId in /Account response")
+        return user_id.strip()
+
+    async def register_push_token(
+        self,
+        user_id: str,
+        device_token: str,
+        old_device_token: str | None = None,
+    ) -> None:
+        """Register or rotate an FCM push token with Mobile Link."""
+        payload = {
+            "applicationName": PUSH_APPLICATION_NAME,
+            "devicePlatform": PUSH_PLATFORM_FCM,
+            "userId": user_id,
+            "deviceToken": device_token,
+            "oldDeviceToken": old_device_token,
+        }
+        await self._request(
+            "POST",
+            "/Mobile/pushRegistration",
+            json_body=payload,
+            expect_json=False,
+        )
+
+    async def unregister_push_token(self, user_id: str, device_token: str) -> None:
+        """Remove an FCM push token registration from Mobile Link."""
+        params = {
+            "applicationName": PUSH_APPLICATION_NAME,
+            "userId": user_id,
+            "devicePlatforms": PUSH_PLATFORM_FCM,
+            "deviceToken": device_token,
+        }
+        await self._request(
+            "DELETE",
+            "/Mobile/pushRegistration",
+            params=params,
+            expect_json=False,
+            allow_not_found=True,
+        )
+
     async def get_endpoint(self, endpoint: str):
+        return await self._request("GET", endpoint)
+
+    async def _request(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        json_body: dict | None = None,
+        params: dict | None = None,
+        expect_json: bool = True,
+        allow_not_found: bool = False,
+    ):
         try:
             access_token = await self._auth.ensure_access_token()
         except InvalidGrantError as ex:
@@ -119,12 +181,23 @@ class GeneracApiClient:
         retried = False
         while True:
             try:
-                status, data = await self._get(url, access_token)
+                if method == "GET" and json_body is None and params is None:
+                    status, data = await self._get(url, access_token)
+                else:
+                    status, data = await self._send(
+                        method,
+                        url,
+                        access_token,
+                        json_body=json_body,
+                        params=params,
+                        expect_json=expect_json,
+                    )
             except (asyncio.TimeoutError, aiohttp.ClientConnectionError) as ex:
-                # GET is idempotent: retry a transient transport failure once.
-                if retried:
+                # Only retry idempotent GET requests on transient transport errors.
+                if method != "GET" or retried:
+                    suffix = " after retry" if retried else ""
                     raise IOError(
-                        f"GET {url} failed after retry: {type(ex).__name__}: {ex}"
+                        f"{method} {url} failed{suffix}: {type(ex).__name__}: {ex}"
                     ) from ex
                 retried = True
                 _LOGGER.warning(
@@ -135,9 +208,11 @@ class GeneracApiClient:
                 await asyncio.sleep(REQUEST_RETRY_DELAY)
                 continue
             except Exception as ex:
-                raise IOError(f"GET {url} failed: {type(ex).__name__}: {ex}") from ex
+                raise IOError(
+                    f"{method} {url} failed: {type(ex).__name__}: {ex}"
+                ) from ex
 
-            if status == 204:
+            if status == 204 or (allow_not_found and status == 404):
                 return None
 
             if status == 401:
@@ -160,13 +235,58 @@ class GeneracApiClient:
                     raise InvalidCredentialsException(str(ex)) from ex
                 continue
 
-            if status != 200:
+            if status not in (200, 201, 202):
                 raise SessionExpiredException(
                     f"API returned status code {status} for {endpoint}: {data}"
                 )
 
-            _LOGGER.debug("getEndpoint %s", json.dumps(data))
+            if endpoint.startswith("/Account") or endpoint.startswith(
+                "/Mobile/pushRegistration"
+            ):
+                _LOGGER.debug("%s %s -> %s", method, endpoint, status)
+            else:
+                _LOGGER.debug("%s %s %s", method, endpoint, json.dumps(data))
             return data
+
+    async def _send(
+        self,
+        method: str,
+        url: str,
+        access_token: str,
+        *,
+        json_body: dict | None = None,
+        params: dict | None = None,
+        expect_json: bool = True,
+    ) -> tuple[int, object]:
+        """Execute an authenticated non-GET request against Mobile Link."""
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+            "User-Agent": USER_AGENT_API,
+        }
+        async with self._session.request(
+            method,
+            url,
+            headers=headers,
+            json=json_body,
+            params=params,
+            timeout=REQUEST_TIMEOUT,
+        ) as response:
+            if response.status in (204, 401, 404):
+                return response.status, None
+            if response.status in (200, 201, 202):
+                if not expect_json:
+                    return response.status, None
+                text = await response.text()
+                if not text.strip():
+                    return response.status, None
+                return response.status, json.loads(text)
+            body = ""
+            try:
+                body = (await response.text())[:200]
+            except Exception:
+                pass
+            return response.status, body
 
     async def _get(self, url: str, access_token: str) -> tuple[int, object]:
         """GET `url`; return (status, JSON body for 200, text excerpt otherwise)."""

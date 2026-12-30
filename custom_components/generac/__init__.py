@@ -21,16 +21,20 @@ from .auth import InvalidGrantError
 from .blueprints import install_bundled_blueprints
 from .const import CONF_DPOP_PEM
 from .const import CONF_PASSWORD
+from .const import CONF_PUSH_NOTIFICATIONS
 from .const import CONF_REFRESH_TOKEN
 from .const import CONF_TOKEN_ISSUED_AT
 from .const import CONF_USERNAME
 from .const import DEFAULT_BOOST_DURATION_MINUTES
+from .const import DEFAULT_PUSH_NOTIFICATIONS
 from .const import DOMAIN
 from .const import PLATFORMS
 from .const import SERVICE_BOOST_POLLING
 from .const import STARTUP_MESSAGE
 from .coordinator import GeneracDataUpdateCoordinator
 from .issues import async_delete_all_entry_issues
+from .push import async_remove_push_store
+from .push import GeneracPushManager
 from .readiness import async_remove_readiness_store
 from .utils import async_client_session
 from .utils import entry_options
@@ -235,6 +239,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
             _async_handle_boost_polling,
             schema=BOOST_POLLING_SCHEMA,
         )
+
+    push_opt = entry_options(entry).get(
+        CONF_PUSH_NOTIFICATIONS, DEFAULT_PUSH_NOTIFICATIONS
+    )
+    push_enabled = (
+        push_opt if isinstance(push_opt, bool) else DEFAULT_PUSH_NOTIFICATIONS
+    )
+    if push_enabled:
+        coordinator.push_manager = GeneracPushManager(
+            hass,
+            entry,
+            client,
+            coordinator.async_request_refresh,
+        )
+        coordinator.push_start_task = hass.async_create_background_task(
+            coordinator.push_manager.async_start(),
+            f"{DOMAIN}_push_start_{entry.entry_id}",
+        )
+    else:
+        coordinator.push_start_task = hass.async_create_background_task(
+            async_remove_push_store(hass, entry, client),
+            f"{DOMAIN}_push_cleanup_{entry.entry_id}",
+        )
     return True
 
 
@@ -302,6 +329,23 @@ async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Clean up Repairs issues and readiness storage when the entry is deleted."""
+    """Clean up Repairs issues, readiness storage, and FCM push registration."""
     async_delete_all_entry_issues(hass, entry)
     await async_remove_readiness_store(hass, entry)
+    api: GeneracApiClient | None = None
+    refresh_token = entry.data.get(CONF_REFRESH_TOKEN)
+    pem_str = entry.data.get(CONF_DPOP_PEM)
+    if refresh_token and pem_str:
+        try:
+            session = await async_client_session(hass)
+            auth = GeneracAuth.from_storage(
+                session, refresh_token, pem_str, email=entry.data.get(CONF_USERNAME)
+            )
+            api = GeneracApiClient(session, auth)
+        except Exception as ex:  # noqa: BLE001
+            _LOGGER.debug(
+                "Skipping Generac push token unregistration for entry %s: %s",
+                entry.entry_id,
+                ex,
+            )
+    await async_remove_push_store(hass, entry, api)

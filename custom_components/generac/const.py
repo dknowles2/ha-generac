@@ -35,7 +35,18 @@ DEFAULT_ACTIVE_SCAN_INTERVAL = 120
 ACTIVE_COOLDOWN_SECONDS = 300
 DEFAULT_BOOST_DURATION_MINUTES = 30
 DEFAULT_FUEL_BURN_RATE = 2.2
+DEFAULT_PUSH_NOTIFICATIONS = True
 SERVICE_BOOST_POLLING = "boost_polling"
+EVENT_PUSH_NOTIFICATION = f"{DOMAIN}_push_notification"
+
+# Mobile Link Android Firebase Cloud Messaging (FCM) configuration
+FCM_PROJECT_ID = "generac-remote-monitoring"
+FCM_APP_ID = "1:673992186950:android:8b99d73a1b0be12b"
+FCM_API_KEY = "AIzaSyD4dopJAhq_mFeX3qXw3-Zwjz2pZ5Qc3a4"
+FCM_SENDER_ID = "673992186950"
+FCM_BUNDLE_ID = "com.generac.standbystatus"
+PUSH_APPLICATION_NAME = "MobileLink"
+PUSH_PLATFORM_FCM = 0
 
 # Platforms
 BINARY_SENSOR = "binary_sensor"
@@ -70,6 +81,7 @@ CONF_FUEL_BURN_RATE = "fuel_burn_rate"
 CONF_SERVICE_INTERVAL_HOURS = "service_interval_hours"
 CONF_EXERCISE_INTERVAL_DAYS = "exercise_interval_days"
 CONF_LOW_BATTERY_THRESHOLD = "low_battery_threshold"
+CONF_PUSH_NOTIFICATIONS = "push_notifications"
 # Opt-in: keep the password in entry.data so an expired refresh token can be
 # replaced by a silent re-login instead of a manual reauth.
 CONF_REMEMBER_PASSWORD = "remember_password"
@@ -105,6 +117,10 @@ CONF_OPTIONS = {
         "type": float,
         "default": DEFAULT_LOW_BATTERY_THRESHOLD,
     },
+    CONF_PUSH_NOTIFICATIONS: {
+        "type": bool,
+        "default": DEFAULT_PUSH_NOTIFICATIONS,
+    },
 }
 
 STARTUP_MESSAGE = f"""
@@ -118,4 +134,4 @@ If you have any issues with this you need to open an issue here:
 """
 
 
-API_BASE = "https://app.mobilelinkgen.com/api/v5"
+API_BASE = "https://app.mobilelinkgen.com/api/v6"
