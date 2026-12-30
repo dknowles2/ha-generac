@@ -1,4 +1,5 @@
 """Global fixtures for generac integration."""
+from unittest.mock import AsyncMock
 from unittest.mock import patch
 
 import pytest
@@ -10,6 +11,17 @@ pytest_plugins = "pytest_homeassistant_custom_component"
 def auto_enable_custom_integrations(enable_custom_integrations):
     """Enable custom integrations defined in the test dir."""
     yield
+
+
+@pytest.fixture(autouse=True)
+def bypass_fcm_push():
+    """Prevent real FCM network registration in unrelated tests."""
+    with patch(
+        "custom_components.generac.GeneracPushManager.async_start",
+        new_callable=AsyncMock,
+        return_value=False,
+    ):
+        yield
 
 
 @pytest.fixture

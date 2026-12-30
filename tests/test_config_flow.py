@@ -190,6 +190,7 @@ async def test_options_flow(hass: HomeAssistant) -> None:
         "service_interval_hours": 100,
         "exercise_interval_days": 16,
         "low_battery_threshold": 12.2,
+        "push_notifications": True,
     }
 
 

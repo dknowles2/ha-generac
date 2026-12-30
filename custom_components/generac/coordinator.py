@@ -1,10 +1,12 @@
 """DataUpdateCoordinator for the Generac MobileLink integration."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Mapping
 from datetime import timedelta
+from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -31,6 +33,9 @@ from .readiness import get_run_time
 from .readiness import ReadinessTracker
 from .utils import entry_options
 from .utils import safe_int_option
+
+if TYPE_CHECKING:
+    from .push import GeneracPushManager
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
@@ -83,6 +88,8 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
         self.reload_in_progress: bool = False
         self._is_shutdown: bool = False
         self.loaded_platforms: list[str] = []
+        self.push_manager: GeneracPushManager | None = None
+        self.push_start_task: asyncio.Task | None = None
         self.readiness = ReadinessTracker(hass, config_entry)
         options = entry_options(config_entry)
         self.idle_scan_interval = _read_interval(
@@ -108,8 +115,15 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
         return self._is_shutdown
 
     async def async_shutdown(self) -> None:
-        """Mark the coordinator shut down and cancel scheduled refreshes."""
+        """Mark the coordinator shut down, stop push listener, and cancel refreshes."""
         self._is_shutdown = True
+        start_task = self.push_start_task
+        self.push_start_task = None
+        if start_task is not None and not start_task.done():
+            start_task.cancel()
+            await asyncio.gather(start_task, return_exceptions=True)
+        if self.push_manager is not None:
+            await self.push_manager.async_stop()
         await super().async_shutdown()
 
     def hours_since_service(self, device_id: str) -> float | None:

@@ -81,6 +81,7 @@
           "fuel_burn_rate": "Estimated fuel burn rate (gal/h)",
           "image": "Image enabled",
           "low_battery_threshold": "Low battery voltage alert threshold (V)",
+          "push_notifications": "Enable real-time push notifications (FCM)",
           "scan_interval": "Cloud polling interval (seconds)",
           "sensor": "Non-binary sensors enabled",
           "service_interval_hours": "Maintenance service interval (hours, 0 to disable)",
@@ -88,7 +89,8 @@
         },
         "data_description": {
           "scan_interval": "Idle cloud polling interval when all devices are ready (minimum 10 seconds).",
-          "active_scan_interval": "Fast polling interval used while a generator is running, exercising, warning, connecting, or boosted (minimum 10 seconds)."
+          "active_scan_interval": "Fast polling interval used while a generator is running, exercising, warning, connecting, or boosted (minimum 10 seconds).",
+          "push_notifications": "Receive Firebase Cloud Messaging push alerts from Mobile Link to trigger immediate status updates instead of waiting for the next poll."
         }
       }
     }

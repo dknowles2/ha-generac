@@ -81,6 +81,7 @@
           "fuel_burn_rate": "Taxa estimada de consumo de combustível (gal/h)",
           "image": "Imagem ativada",
           "low_battery_threshold": "Limite de alerta de tensão baixa da bateria (V)",
+          "push_notifications": "Ativar notificações push em tempo real (FCM)",
           "scan_interval": "Intervalo de sondagem (segundos)",
           "sensor": "Sensores não binários ativados",
           "service_interval_hours": "Intervalo de manutenção (horas, 0 para desativar)",
@@ -88,7 +89,8 @@
         },
         "data_description": {
           "scan_interval": "Intervalo de sondagem à cloud em repouso quando todos os dispositivos estão prontos (mínimo de 10 segundos).",
-          "active_scan_interval": "Intervalo de sondagem rápido utilizado enquanto um gerador está em funcionamento, em exercício, com aviso, a ligar ou em modo boost (mínimo de 10 segundos)."
+          "active_scan_interval": "Intervalo de sondagem rápido utilizado enquanto um gerador está em funcionamento, em exercício, com aviso, a ligar ou em modo boost (mínimo de 10 segundos).",
+          "push_notifications": "Receber alertas push do Firebase Cloud Messaging do Mobile Link para acionar atualizações imediatas em vez de aguardar pela próxima sondagem."
         }
       }
     }
