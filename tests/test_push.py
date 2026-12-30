@@ -13,7 +13,7 @@ from custom_components.generac import async_remove_entry
 from custom_components.generac.api import GeneracApiClient
 from custom_components.generac.api import SessionExpiredException
 from custom_components.generac.auth import DPoPKey
-from custom_components.generac.const import API_BASE
+from custom_components.generac.const import API_BASE_V6
 from custom_components.generac.const import CONF_DPOP_PEM
 from custom_components.generac.const import CONF_PUSH_NOTIFICATIONS
 from custom_components.generac.const import CONF_REFRESH_TOKEN
@@ -23,7 +23,9 @@ from custom_components.generac.const import EVENT_PUSH_NOTIFICATION
 from custom_components.generac.const import PUSH_APPLICATION_NAME
 from custom_components.generac.const import PUSH_PLATFORM_FCM
 from custom_components.generac.push import _extract_notification_fields
+from custom_components.generac.push import _GeneracFcmPushClient
 from custom_components.generac.push import _is_valid_fcm_credentials
+from custom_components.generac.push import _normalize_b64url_header
 from custom_components.generac.push import _safe_stop_fcm_client
 from custom_components.generac.push import async_remove_push_store
 from custom_components.generac.push import GeneracPushManager
@@ -181,13 +183,52 @@ def test_extract_notification_fields():
     }
 
 
+def test_normalize_b64url_header_and_decrypt_wrapper():
+    """Multi-segment and unpadded Crypto-Key / Encryption headers are normalized."""
+    # Exact format observed live from Generac Mobile Link / Google MCS
+    raw_ck = (
+        "BNW83-13FU0STBaBTqlVFVcvweKHOo-kwj1ojyESJaffS2xPs2qJnkMph7MAucZDmiM5HcRMhAmnS-ogHt_T51E"
+        "; p256ecdsa=BDOU99-h67HcA6JeFXHbSNMu7e2yNNu3RzoMj8TM4W88jITfq7ZmPvIM1Iv-4_l2LxQcYwhqby2xGpWwzjfAnG4"
+    )
+    norm_ck = _normalize_b64url_header(raw_ck)
+    assert ";" not in norm_ck
+    assert len(norm_ck) % 4 == 0
+    assert norm_ck.startswith("BNW83-")
+
+    assert _normalize_b64url_header("dh=YWJj") == "YWJj"
+    assert _normalize_b64url_header("salt=c3Dsn7MO5boOW79XiQ4s1A==") == (
+        "c3Dsn7MO5boOW79XiQ4s1A=="
+    )
+
+    with patch(
+        "custom_components.generac.push.FcmPushClient._decrypt_raw_data",
+        return_value=b'{"ok":true}',
+    ) as mock_dec:
+        out = _GeneracFcmPushClient._decrypt_raw_data({}, raw_ck, "YWJj", b"cipher")
+    assert out == b'{"ok":true}'
+    mock_dec.assert_called_once_with({}, norm_ck, "YWJj", b"cipher")
+
+
 async def test_safe_stop_fcm_client_edges():
-    """_safe_stop_fcm_client handles None, unstarted client, errors, and CancelledError."""
+    """_safe_stop_fcm_client handles None, unstarted client, timeout abort, errors, and CancelledError."""
     await _safe_stop_fcm_client(None, started=False)
 
     # Unstarted client with stopping_lock=None must not raise TypeError.
     unstarted = _RealisticFakeFcmClient(lambda *a: None, MagicMock())
     await _safe_stop_fcm_client(unstarted, started=False)
+
+    # Timeout waiting for TLS close_notify aborts writer transport cleanly.
+    hung_task = asyncio.create_task(asyncio.sleep(3600))
+    hung = MagicMock()
+    hung.stopping_lock = asyncio.Lock()
+    hung.stop = AsyncMock()
+    hung.tasks = [hung_task]
+    hung.writer = MagicMock()
+    hung.writer.transport = MagicMock()
+    await _safe_stop_fcm_client(hung, started=True, timeout=0.01)
+    hung.writer.transport.abort.assert_called_once()
+    hung_task.cancel()
+    await asyncio.gather(hung_task, return_exceptions=True)
 
     # Exception in stop() is swallowed.
     broken = MagicMock()
@@ -232,10 +273,12 @@ async def test_push_manager_start_rotate_notify_dedup_and_stop(hass):
 
     manager = GeneracPushManager(hass, entry, api, on_refresh, debounce_seconds=0.01)
 
-    with patch("custom_components.generac.push.FcmPushClient", _factory):
+    with patch("custom_components.generac.push._GeneracFcmPushClient", _factory):
         assert await manager.async_start() is True
         # Second concurrent/duplicate async_start returns True without creating a second client.
         assert await manager.async_start() is True
+        # Watchdog no-ops when already running.
+        assert await manager.async_ensure_running() is True
 
     assert len(created) == 1
     client = created[0]
@@ -291,11 +334,22 @@ async def test_push_manager_start_rotate_notify_dedup_and_stop(hass):
     # Client without is_started callable still reports is_running True while active.
     client.is_started = None
     assert manager.is_running is True
+    diag = manager.diagnostics_info()
+    assert diag["enabled"] is True
+    assert diag["running"] is True
+    assert isinstance(diag["last_push_at"], str)
+
+    # Watchdog restarts client if firebase-messaging silently aborted.
+    client.is_started = lambda: False
+    with patch("custom_components.generac.push._GeneracFcmPushClient", _factory):
+        assert await manager.async_ensure_running() is True
+    assert len(created) == 2
 
     # Stop cleanly and verify FcmPushClient internal tasks are awaited & done.
     await manager.async_stop()
     assert manager.is_running is False
-    assert all(t.done() for t in client.tasks)
+    assert await manager.async_ensure_running() is False
+    assert all(t.done() for t in created[-1].tasks)
     client.callback({"notification": {"title": "After Stop"}}, "msg-after")
     client.credentials_updated_callback(_valid_fcm_creds("ignored"))
     manager._schedule_refresh()
@@ -328,7 +382,7 @@ async def test_push_manager_account_switch_and_corrupt_creds(hass):
         return c
 
     manager = GeneracPushManager(hass, entry, api, AsyncMock(), debounce_seconds=0)
-    with patch("custom_components.generac.push.FcmPushClient", _factory):
+    with patch("custom_components.generac.push._GeneracFcmPushClient", _factory):
         assert await manager.async_start() is True
 
     # Old credentials and persistent_ids were dropped; old_device_token was None.
@@ -349,7 +403,7 @@ async def test_push_manager_account_switch_and_corrupt_creds(hass):
     )
     created.clear()
     manager2 = GeneracPushManager(hass, entry, api, AsyncMock(), debounce_seconds=0)
-    with patch("custom_components.generac.push.FcmPushClient", _factory):
+    with patch("custom_components.generac.push._GeneracFcmPushClient", _factory):
         assert await manager2.async_start() is True
     assert created[0].credentials is None
     await manager2.async_stop()
@@ -365,7 +419,9 @@ async def test_push_manager_start_stop_race_and_failure_cleanup(hass):
 
     # Fails AFTER client construction (stopping_lock is still None!) — must not TypeError.
     manager = GeneracPushManager(hass, entry, api, AsyncMock(), debounce_seconds=0)
-    with patch("custom_components.generac.push.FcmPushClient", _RealisticFakeFcmClient):
+    with patch(
+        "custom_components.generac.push._GeneracFcmPushClient", _RealisticFakeFcmClient
+    ):
         assert await manager.async_start() is False
     assert manager.is_running is False
 
@@ -378,7 +434,7 @@ async def test_push_manager_start_stop_race_and_failure_cleanup(hass):
         hass, entry, api, AsyncMock(), debounce_seconds=0
     )
     with (
-        patch("custom_components.generac.push.FcmPushClient", CancelClient),
+        patch("custom_components.generac.push._GeneracFcmPushClient", CancelClient),
         pytest.raises(asyncio.CancelledError),
     ):
         await manager_cancel.async_start()
@@ -431,7 +487,10 @@ async def test_push_manager_start_stop_race_and_failure_cleanup(hass):
 
         if fail_point == "session":
             with (
-                patch("custom_components.generac.push.FcmPushClient", CheckinClient),
+                patch(
+                    "custom_components.generac.push._GeneracFcmPushClient",
+                    CheckinClient,
+                ),
                 patch(
                     "custom_components.generac.push.async_client_session",
                     new=_stop_on_session,
@@ -439,7 +498,9 @@ async def test_push_manager_start_stop_race_and_failure_cleanup(hass):
             ):
                 assert await mgr.async_start() is False
         else:
-            with patch("custom_components.generac.push.FcmPushClient", CheckinClient):
+            with patch(
+                "custom_components.generac.push._GeneracFcmPushClient", CheckinClient
+            ):
                 assert await mgr.async_start() is False
         assert mgr.is_running is False
 
@@ -550,19 +611,22 @@ async def test_api_account_and_push_registration_methods(caplog):
     assert "secret-pii@example.com" not in caplog.text
 
     # get_account_user_id non-dict & missing userId
-    client.get_endpoint = AsyncMock(return_value=["not-a-dict"])
+    client._request = AsyncMock(return_value=["not-a-dict"])
     with pytest.raises(IOError, match="Expected dict"):
         await client.get_account_user_id()
 
-    client.get_endpoint = AsyncMock(return_value={"userId": ""})
+    client._request = AsyncMock(return_value={"userId": ""})
     with pytest.raises(IOError, match="Missing userId"):
         await client.get_account_user_id()
+
+    # Restore real _request for push registration tests
+    client = GeneracApiClient(session, auth)
 
     # register_push_token (200 plain text "OK" — non-JSON body must succeed!)
     session.request = MagicMock(return_value=_resp(200, "OK"))
     await client.register_push_token("uid-1", "fcm-tok", old_device_token="old-tok")
     req_args, req_kwargs = session.request.call_args
-    assert req_args == ("POST", f"{API_BASE}/Mobile/pushRegistration")
+    assert req_args == ("POST", f"{API_BASE_V6}/Mobile/pushRegistration")
     assert req_kwargs["json"] == {
         "applicationName": PUSH_APPLICATION_NAME,
         "devicePlatform": PUSH_PLATFORM_FCM,
@@ -581,7 +645,7 @@ async def test_api_account_and_push_registration_methods(caplog):
     session.request = MagicMock(return_value=_resp(204, ""))
     await client.unregister_push_token("uid-1", "fcm-tok")
     req_args, req_kwargs = session.request.call_args
-    assert req_args == ("DELETE", f"{API_BASE}/Mobile/pushRegistration")
+    assert req_args == ("DELETE", f"{API_BASE_V6}/Mobile/pushRegistration")
     assert req_kwargs["params"] == {
         "applicationName": PUSH_APPLICATION_NAME,
         "userId": "uid-1",
@@ -681,3 +745,19 @@ async def test_setup_unload_push_lifecycle_and_remove_entry_cleanup(
     ) as mock_remove_push:
         await async_remove_entry(hass, bad_entry)
         assert mock_remove_push.await_args.args[2] is None
+
+
+async def test_coordinator_poll_invokes_push_watchdog(hass):
+    """Coordinator poll runs push_manager.async_ensure_running when startup finished."""
+    from custom_components.generac.coordinator import GeneracDataUpdateCoordinator
+
+    entry = _make_entry("push_watchdog_entry")
+    entry.add_to_hass(hass)
+    api = MagicMock(spec=GeneracApiClient)
+    api.async_get_data = AsyncMock(return_value={})
+    coordinator = GeneracDataUpdateCoordinator(hass, api, entry)
+    coordinator.push_manager = MagicMock()
+    coordinator.push_manager.async_ensure_running = AsyncMock(return_value=True)
+
+    await coordinator._async_update_data()
+    coordinator.push_manager.async_ensure_running.assert_awaited_once()

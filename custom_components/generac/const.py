@@ -35,7 +35,7 @@ DEFAULT_ACTIVE_SCAN_INTERVAL = 120
 ACTIVE_COOLDOWN_SECONDS = 300
 DEFAULT_BOOST_DURATION_MINUTES = 30
 DEFAULT_FUEL_BURN_RATE = 2.2
-DEFAULT_PUSH_NOTIFICATIONS = True
+DEFAULT_PUSH_NOTIFICATIONS = False
 SERVICE_BOOST_POLLING = "boost_polling"
 EVENT_PUSH_NOTIFICATION = f"{DOMAIN}_push_notification"
 
@@ -134,4 +134,5 @@ If you have any issues with this you need to open an issue here:
 """
 
 
-API_BASE = "https://app.mobilelinkgen.com/api/v6"
+API_BASE = "https://app.mobilelinkgen.com/api/v5"
+API_BASE_V6 = "https://app.mobilelinkgen.com/api/v6"

@@ -226,6 +226,10 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
             async_update_device_health_issues(
                 self.hass, self._config_entry, items, self.readiness
             )
+            if self.push_manager is not None and (
+                self.push_start_task is None or self.push_start_task.done()
+            ):
+                await self.push_manager.async_ensure_running()
             return items
         except Exception as ex:
             self.is_online = False

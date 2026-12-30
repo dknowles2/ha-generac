@@ -26,8 +26,16 @@ async def async_get_config_entry_diagnostics(
             "data": {},
         }
 
+    push_manager = getattr(coordinator, "push_manager", None)
+    push_info = (
+        push_manager.diagnostics_info()
+        if push_manager is not None
+        else {"enabled": False, "running": False, "last_push_at": None}
+    )
+
     diagnostics_data = {
         "status": "loaded",
+        "push": push_info,
         # Keyed by position: the coordinator keys devices by apparatusId,
         # which is itself redacted below.
         "data": redact(

@@ -6,6 +6,8 @@ import logging
 from collections import deque
 from collections.abc import Awaitable
 from collections.abc import Callable
+from datetime import datetime
+from datetime import timezone
 from typing import Any
 
 from firebase_messaging import FcmPushClient
@@ -29,6 +31,36 @@ _LOGGER: logging.Logger = logging.getLogger(__package__)
 STORAGE_VERSION = 1
 MAX_PERSISTENT_IDS = 100
 PUSH_REFRESH_DEBOUNCE_SECONDS = 2.0
+STOP_TASKS_TIMEOUT_SECONDS = 2.0
+
+
+def _normalize_b64url_header(value: str) -> str:
+    """Strip trailing header parameters (e.g. '; p256ecdsa=...') and pad base64url."""
+    primary = value.split(";", 1)[0].strip()
+    if primary.startswith(("dh=", "salt=")):
+        primary = primary.split("=", 1)[1].strip()
+    rem = len(primary) % 4
+    if rem:
+        primary += "=" * (4 - rem)
+    return primary
+
+
+class _GeneracFcmPushClient(FcmPushClient):
+    """FcmPushClient subclass fixing multi-segment and unpadded Crypto-Key headers."""
+
+    @staticmethod
+    def _decrypt_raw_data(
+        credentials: dict[str, dict[str, str]],
+        crypto_key_str: str,
+        salt_str: str,
+        raw_data: bytes,
+    ) -> bytes:
+        return FcmPushClient._decrypt_raw_data(
+            credentials,
+            _normalize_b64url_header(crypto_key_str),
+            _normalize_b64url_header(salt_str),
+            raw_data,
+        )
 
 
 def push_store_key(entry_id: str) -> str:
@@ -80,13 +112,19 @@ def _extract_notification_fields(payload: Any) -> dict[str, Any]:
     }
 
 
-async def _safe_stop_fcm_client(client: FcmPushClient | None, *, started: bool) -> None:
-    """Stop an FcmPushClient safely and await its internal tasks.
+async def _safe_stop_fcm_client(
+    client: FcmPushClient | None,
+    *,
+    started: bool,
+    timeout: float = STOP_TASKS_TIMEOUT_SECONDS,
+) -> None:
+    """Stop an FcmPushClient safely and await its internal tasks with a timeout.
 
     In firebase-messaging 0.4.5, ``FcmPushClient.stop()`` enters
     ``async with self.stopping_lock`` where ``stopping_lock`` is ``None``
-    until ``client.start()`` has run, and ``stop()`` cancels ``client.tasks``
-    without awaiting them.
+    until ``client.start()`` has run, ``stop()`` cancels ``client.tasks``
+    without awaiting them, and ``_do_writer_close()`` can hang in
+    ``writer.wait_closed()`` waiting for TLS ``close_notify``.
     """
     if client is None:
         return
@@ -95,7 +133,20 @@ async def _safe_stop_fcm_client(client: FcmPushClient | None, *, started: bool) 
             await client.stop()
         tasks = list(getattr(client, "tasks", ()) or ())
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True),
+                    timeout=timeout,
+                )
+            except asyncio.TimeoutError:
+                writer = getattr(client, "writer", None)
+                transport = getattr(writer, "transport", None)
+                if transport is not None:
+                    transport.abort()
+                _LOGGER.debug(
+                    "Timed out waiting for Generac FCM client tasks to close; "
+                    "aborted transport"
+                )
     except asyncio.CancelledError:
         raise
     except Exception as ex:  # noqa: BLE001
@@ -171,6 +222,7 @@ class GeneracPushManager:
         self._persistent_ids: deque[str] = deque(maxlen=MAX_PERSISTENT_IDS)
         self._persistent_id_set: set[str] = set()
         self._client: FcmPushClient | None = None
+        self._last_push_at: str | None = None
         self._stopped = False
         self._lifecycle_lock = asyncio.Lock()
         self._refresh_task: asyncio.Task[None] | None = None
@@ -186,6 +238,14 @@ class GeneracPushManager:
         if callable(is_started):
             return bool(is_started())
         return True
+
+    def diagnostics_info(self) -> dict[str, Any]:
+        """Return non-sensitive push listener status for diagnostics."""
+        return {
+            "enabled": not self._stopped,
+            "running": self.is_running,
+            "last_push_at": self._last_push_at,
+        }
 
     async def _async_load(self) -> None:
         """Load persisted FCM credentials, token, user ID, and seen message IDs."""
@@ -299,6 +359,7 @@ class GeneracPushManager:
         if persistent_id:
             self._track_task(self._async_safe_save())
 
+        self._last_push_at = datetime.now(timezone.utc).isoformat()
         fields = _extract_notification_fields(payload)
         self._hass.bus.async_fire(
             EVENT_PUSH_NOTIFICATION,
@@ -348,7 +409,7 @@ class GeneracPushManager:
             messaging_sender_id=FCM_SENDER_ID,
             bundle_id=FCM_BUNDLE_ID,
         )
-        return FcmPushClient(
+        return _GeneracFcmPushClient(
             callback=self._handle_notification,
             fcm_config=fcm_config,
             credentials=credentials,
@@ -439,6 +500,20 @@ class GeneracPushManager:
                     ex,
                 )
                 return False
+
+    async def async_ensure_running(self) -> bool:
+        """Restart the FCM listener if it terminated unexpectedly."""
+        async with self._lifecycle_lock:
+            if self._stopped or self.is_running:
+                return self.is_running
+            dead_client = self._client
+            self._client = None
+            await _safe_stop_fcm_client(dead_client, started=True)
+        _LOGGER.warning(
+            "Generac FCM push listener stopped unexpectedly for entry %s; restarting",
+            self._entry.entry_id,
+        )
+        return await self.async_start()
 
     async def async_stop(self) -> None:
         """Stop the FCM listener and cancel pending background tasks."""

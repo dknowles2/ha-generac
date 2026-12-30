@@ -22,6 +22,7 @@ from .auth import REQUEST_TIMEOUT
 from .auth import USER_AGENT_API
 from .const import ALLOWED_DEVICES
 from .const import API_BASE
+from .const import API_BASE_V6
 from .const import PUSH_APPLICATION_NAME
 from .const import PUSH_PLATFORM_FCM
 from .models import Apparatus
@@ -113,7 +114,7 @@ class GeneracApiClient:
 
     async def get_account_user_id(self) -> str:
         """Fetch the authenticated Mobile Link account's userId UUID."""
-        data = await self.get_endpoint("/Account")
+        data = await self._request("GET", "/Account", base_url=API_BASE_V6)
         if not isinstance(data, dict):
             raise IOError(f"Expected dict from /Account, got {type(data).__name__}")
         user_id = data.get("userId")
@@ -140,6 +141,7 @@ class GeneracApiClient:
             "/Mobile/pushRegistration",
             json_body=payload,
             expect_json=False,
+            base_url=API_BASE_V6,
         )
 
     async def unregister_push_token(self, user_id: str, device_token: str) -> None:
@@ -156,6 +158,7 @@ class GeneracApiClient:
             params=params,
             expect_json=False,
             allow_not_found=True,
+            base_url=API_BASE_V6,
         )
 
     async def get_endpoint(self, endpoint: str):
@@ -170,13 +173,14 @@ class GeneracApiClient:
         params: dict | None = None,
         expect_json: bool = True,
         allow_not_found: bool = False,
+        base_url: str = API_BASE,
     ):
         try:
             access_token = await self._auth.ensure_access_token()
         except InvalidGrantError as ex:
             raise InvalidCredentialsException(str(ex)) from ex
 
-        url = API_BASE + endpoint
+        url = base_url + endpoint
         refreshed = False
         retried = False
         while True:

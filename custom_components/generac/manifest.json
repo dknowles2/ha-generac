@@ -5,8 +5,8 @@
   "config_flow": true,
   "dependencies": [],
   "documentation": "https://github.com/binarydev/ha-generac",
-  "iot_class": "cloud_push",
+  "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/binarydev/ha-generac/issues",
-  "requirements": ["dacite==1.9.2", "firebase-messaging==0.4.5"],
+  "requirements": ["dacite==1.9.2", "firebase-messaging>=0.4.5"],
   "version": "0.6.2"
 }
